@@ -389,8 +389,9 @@ def _lse_merge_kernel(
     lse_stride_h,
     out_stride_r,
     out_stride_h,
+    head_dim,
     CHUNKS: tl.constexpr,
-    HEAD_DIM: tl.constexpr,
+    BLOCK_D: tl.constexpr,
 ):
     row = tl.program_id(0) // heads
     head = tl.program_id(0) % heads
@@ -403,16 +404,19 @@ def _lse_merge_kernel(
     )
     w = tl.exp(lse - tl.max(lse, 0))
     w = w / tl.sum(w, 0)
-    d = tl.arange(0, HEAD_DIM)
+    # tl.arange needs a power-of-2 width, so pad the head dim and mask the rest
+    d = tl.arange(0, BLOCK_D)
+    d_live = d < head_dim
     o = tl.load(
         o_ptr + c[:, None] * o_stride_c + row * o_stride_r + head * o_stride_h + d,
-        mask=live[:, None],
+        mask=live[:, None] & d_live[None, :],
         other=0.0,
     )
     acc = tl.sum(o.to(tl.float32) * w[:, None], 0)
     tl.store(
         out_ptr + row * out_stride_r + head * out_stride_h + d,
         acc.to(out_ptr.dtype.element_ty),
+        mask=d_live,
     )
 
 
@@ -432,8 +436,9 @@ def _lse_merge(o, lse, out):
         lse.stride(1),
         out.stride(0),
         out.stride(1),
+        head_dim,
         CHUNKS=triton.next_power_of_2(chunks),
-        HEAD_DIM=head_dim,
+        BLOCK_D=triton.next_power_of_2(head_dim),
     )
 
 

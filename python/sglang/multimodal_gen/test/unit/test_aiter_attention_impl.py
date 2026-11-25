@@ -201,14 +201,15 @@ def test_one_live_sequence_matches_the_varlen_kernel(pad):
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a ROCm GPU")
-def test_tail_rows_with_split_keys_match_one_launch():
+@pytest.mark.parametrize("head_size", [HEAD_SIZE, 80])
+def test_tail_rows_with_split_keys_match_one_launch(head_size):
     """Rows past the last full wave run with their keys split and an LSE
     merge; they match a single launch within BF16 rounding, and repeat
-    bitwise."""
+    bitwise. A head size that is not a power of 2 runs the padded merge."""
     impl = _impl_cls()(
         num_heads=7,
-        head_size=HEAD_SIZE,
-        softmax_scale=HEAD_SIZE**-0.5,
+        head_size=head_size,
+        softmax_scale=head_size**-0.5,
         packed_trailing_padding=True,
     )
     from sglang.multimodal_gen.runtime.layers.attention.backends import aiter as backend
@@ -220,17 +221,17 @@ def test_tail_rows_with_split_keys_match_one_launch():
     total = rows + 64
     torch.manual_seed(0)
     packed = torch.randn(
-        total, heads, 3 * HEAD_SIZE, device=device, dtype=torch.bfloat16
+        total, heads, 3 * head_size, device=device, dtype=torch.bfloat16
     )
-    q, k, v = packed.split(HEAD_SIZE, dim=-1)
-    assert backend._tail_split_rows(rows, heads, HEAD_SIZE, device) is not None
+    q, k, v = packed.split(head_size, dim=-1)
+    assert backend._tail_split_rows(rows, heads, head_size, device) is not None
     bounds = (0, rows, total)
     cu_seqlens = torch.tensor(bounds, dtype=torch.int32, device=device)
     out = impl.forward_varlen(
         q, k, v, cu_seqlens=cu_seqlens, max_seqlen=rows, cu_seqlens_host=bounds
     )
     live = (t[None, :rows] for t in (q, k, v))
-    single = backend._flash(*live, HEAD_SIZE**-0.5)[0]
+    single = backend._flash(*live, head_size**-0.5)[0]
     torch.testing.assert_close(out[:rows], single, atol=2e-2, rtol=2e-2)
     assert not out[rows:].any()
     again = impl.forward_varlen(
