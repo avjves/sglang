@@ -1301,7 +1301,7 @@ class ZImageTransformer2DModel(CachableDiT, LayerwiseOffloadableModuleMixin):
         # stream -> (source cos/sin, kept alive, (cos_sin_cache, positions))
         self._rope_caches: dict[str, tuple] = {}
         # (weight, bias) buffers holding every block's adaLN rows, see _stack_layer_modulations
-        self._stacked_modulation: tuple[torch.Tensor, torch.Tensor] | None = None
+        self._stacked_modulation: tuple[torch.Tensor, torch.Tensor, bool] | None = None
         self._modulation_stacking_tried = False
         # (image cos/sin, caption cos/sin) -> their [image, caption] concatenation
         self._unified_freqs_cis: tuple | None = None
@@ -1717,6 +1717,7 @@ class ZImageTransformer2DModel(CachableDiT, LayerwiseOffloadableModuleMixin):
             and linear.bias is not None
             and linear.weight.shape == linears[0].weight.shape
             and linear.weight.device == linears[0].weight.device
+            and linear.weight_transposed == linears[0].weight_transposed
             for linear in linears
         ):
             logger.info(
@@ -1724,13 +1725,18 @@ class ZImageTransformer2DModel(CachableDiT, LayerwiseOffloadableModuleMixin):
                 sorted({type(linear.quant_method).__name__ for linear in linears}),
             )
             return
-        weight = torch.cat([linear.weight.data for linear in linears])
+        # [in, out] weights (see transpose_linear_weights) stack along the output
+        # columns, [out, in] weights along the output rows.
+        transposed = linears[0].weight_transposed
+        out_dim = 1 if transposed else 0
+        weight = torch.cat([linear.weight.data for linear in linears], dim=out_dim)
         bias = torch.cat([linear.bias.data for linear in linears])
-        rows = linears[0].weight.shape[0]
+        size = linears[0].weight.shape[out_dim]
         for index, linear in enumerate(linears):
-            linear.weight.data = weight[index * rows : (index + 1) * rows]
-            linear.bias.data = bias[index * rows : (index + 1) * rows]
-        self._stacked_modulation = (weight, bias)
+            part = slice(index * size, (index + 1) * size)
+            linear.weight.data = weight[:, part] if transposed else weight[part]
+            linear.bias.data = bias[part]
+        self._stacked_modulation = (weight, bias, transposed)
         logger.info("Stacked %d Z-Image adaLN modulation GEMMs into one", len(linears))
 
     def _layer_modulations(
@@ -1756,10 +1762,13 @@ class ZImageTransformer2DModel(CachableDiT, LayerwiseOffloadableModuleMixin):
             stacked = self._stacked_modulation
             if stacked is None:
                 return None
-        weight, bias = stacked
+        weight, bias, transposed = stacked
         if weight.dtype != adaln_input.dtype:
             return None
-        modulations = torch.nn.functional.linear(adaln_input, weight, bias)
+        if transposed:
+            modulations = torch.addmm(bias, adaln_input, weight)
+        else:
+            modulations = torch.nn.functional.linear(adaln_input, weight, bias)
         # [b, layers * 4 * dim] -> [layers, b, 4 * dim]: each block's slice is
         # contiguous, which the fused norm kernels index by batch row.
         modulations = (
