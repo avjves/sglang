@@ -324,10 +324,11 @@ def _flash(q, k, v, softmax_scale, return_lse=False, out=None):
         bf16 = _MHA_V4.AttentionFormat.BF16
         none = _MHA_V4.AttentionScaleMode.NONE
         if _ROCM_MHA_V4_KV_SPLITS is not None and not return_lse:
+            # the split launcher reads contiguous BSHD operands only
             return _MHA_V4.mha_v4(
-                q,
-                k,
-                v,
+                q.contiguous(),
+                k.contiguous(),
+                v.contiguous(),
                 bf16,
                 bf16,
                 bf16,
