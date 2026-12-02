@@ -277,6 +277,11 @@ _MHA_V4 = _load_mha_v4()
 # because its output differs from fmha v3 at BF16 rounding, and a 40-step Wan2.2 run
 # has not matched the default path yet.
 _ROCM_MHA_V4_ENABLED = os.environ.get("SGLANG_ROCM_MHA_V4", "0") == "1"
+# KV splits for the dense MHA v4 call: unset keeps one split, "auto" lets AITER's
+# cost model choose, an integer fixes the count.
+_ROCM_MHA_V4_KV_SPLITS = os.environ.get("SGLANG_ROCM_MHA_V4_KV_SPLITS")
+if _ROCM_MHA_V4_KV_SPLITS is not None and _ROCM_MHA_V4_KV_SPLITS.isdigit():
+    _ROCM_MHA_V4_KV_SPLITS = int(_ROCM_MHA_V4_KV_SPLITS)
 
 # fmha v3 and MHA v4 run one 256-row query tile per CU per wave. When the last
 # wave holds only a few tiles (Pika H3 Flex 5 s on 8 GPUs: 7 heads x 148 tiles
@@ -318,6 +323,21 @@ def _flash(q, k, v, softmax_scale, return_lse=False, out=None):
     if _MHA_V4 is not None and q.dtype == torch.bfloat16 and q.shape[-1] == 128:
         bf16 = _MHA_V4.AttentionFormat.BF16
         none = _MHA_V4.AttentionScaleMode.NONE
+        if _ROCM_MHA_V4_KV_SPLITS is not None and not return_lse:
+            return _MHA_V4.mha_v4(
+                q,
+                k,
+                v,
+                bf16,
+                bf16,
+                bf16,
+                softmax_scale=softmax_scale,
+                out=out,
+                q_scale_mode=none,
+                k_scale_mode=none,
+                v_scale_mode=none,
+                kv_splits=_ROCM_MHA_V4_KV_SPLITS,
+            )
         # the descale operands are unused for BF16; aiter takes any tensor there
         result = _MHA_V4.mha_v4_packed(
             q,
