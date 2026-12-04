@@ -213,7 +213,7 @@ def apply_qk_norm_rope(x, norm, rope):
             lambda: apply_rope(norm(x), rope),
             logger=logger,
         )
-    if _rocm_lossless() and can_use_qknorm_complex_rope_strided(x, norm.weight, rope):
+    if rocm_lossless() and can_use_qknorm_complex_rope_strided(x, norm.weight, rope):
         return qknorm_complex_rope_strided(x, norm.weight, rope, norm.variance_epsilon)
     if (
         rocm_lossless()
@@ -524,7 +524,7 @@ class QwenImage21FeedForward(nn.Module):
         return module
 
     def forward(self, x, use_packed_bf16=False, project_out=True):
-        if _rocm_lossless():
+        if rocm_lossless():
             hidden = self._rocm_packed_swiglu(x)
             if hidden is not None:
                 return self.out(hidden)[0] if project_out else hidden
@@ -708,7 +708,7 @@ class QwenImage21Attention(nn.Module):
         return module
 
     def project_qkv(self, x):
-        if _rocm_lossless() and x.dim() == 3 and x.shape[0] == 1:
+        if rocm_lossless() and x.dim() == 3 and x.shape[0] == 1:
             weight = self.packed_qkv_weight()
             if weight is not None and all(
                 can_project_into(layer, x)
