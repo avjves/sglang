@@ -515,6 +515,7 @@ def pack_v_destination_major(
                 FOLD_BATCH=fold_batch > 1,
                 num_warps=4,
             )
+    return out
 
 
 @triton.jit(do_not_specialize=["rows"])
