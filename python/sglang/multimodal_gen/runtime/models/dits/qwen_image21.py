@@ -68,7 +68,6 @@ from sglang.multimodal_gen.runtime.layers.quantization.convrot_int8_comfy_kitche
 from sglang.multimodal_gen.runtime.managers.forward_context import (
     get_forward_context,
     get_forward_context_or_none,
-    request_allows_lossless,
 )
 from sglang.multimodal_gen.runtime.managers.memory_managers.layerwise_offload import (
     LayerwiseOffloadableModuleMixin,
